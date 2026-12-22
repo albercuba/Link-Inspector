@@ -1,0 +1,27 @@
+[Unit]
+Description=Link Inspector local web application
+After=network.target
+
+[Service]
+Type=simple
+User=pni
+Group=pni
+WorkingDirectory=/opt/pi-network-inspector
+EnvironmentFile=/etc/pi-network-inspector.env
+ExecStart=/opt/pi-network-inspector/venv/bin/gunicorn --workers 2 --bind ${PNI_BIND}:${PNI_PORT} --access-logfile - --error-logfile - app:app
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/pi-network-inspector
+
+[Install]
+WantedBy=multi-user.target

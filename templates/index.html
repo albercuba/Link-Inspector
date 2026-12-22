@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101a2b">
+  <title>Link Inspector</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='brand/link-inspector-cube-fluent.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Link Inspector home"><img class="brand-mark" src="{{ url_for('static', filename='brand/link-inspector-cube-fluent.svg') }}" alt=""><span>Link <strong>Inspector</strong></span></a>
+    <div class="top-actions"><span class="connection"><i></i><span id="connection-label">Connecting</span></span><button class="button button-quiet" id="login-open">Sign in</button><button class="button button-quiet hidden" id="logout-button">Sign out</button></div>
+  </header>
+  <main class="page">
+    <section class="hero"><div><p class="eyebrow">LOCAL NETWORK DOCUMENTATION</p><h1>Link Inspector</h1></div><div class="session-chip"><span class="live-dot"></span><span id="session-label">Starting session…</span></div></section>
+    <div id="demo-banner" class="notice notice-demo hidden"><span class="notice-icon">!</span><div><strong>DEMO DATA — synthetic example only</strong><p>These fixtures are not live network observations. Disable <code>PNI_DEMO_MODE</code> for normal operation.</p></div></div>
+    <div id="offline-banner" class="notice notice-warn hidden"><span class="notice-icon">i</span><div><strong>Discovery engine not connected</strong><p>The web interface is ready, but live packet capture and hardware discovery have not been implemented. Unknown values are intentional.</p></div></div>
+
+    <section class="status-grid" aria-label="Appliance status">
+      <article class="status-card"><div class="status-heading"><span class="status-icon">⇄</span><span>Bridge state</span></div><strong id="bridge-state" class="status-value">—</strong><small>Forwarding status</small></article>
+      <article class="status-card"><div class="status-heading"><span class="status-icon">⌁</span><span>Switch-side link</span></div><strong id="switch-link-state" class="status-value">—</strong><small id="switch-link-detail">Interface status</small></article>
+      <article class="status-card"><div class="status-heading"><span class="status-icon">⌁</span><span>Device-side link</span></div><strong id="edge-link-state" class="status-value">—</strong><small id="edge-link-detail">Interface status</small></article>
+      <article class="status-card"><div class="status-heading"><span class="status-icon">◷</span><span>Appliance uptime</span></div><strong id="uptime" class="status-value">—</strong><small id="temperature">Temperature unavailable</small></article>
+    </section>
+
+    <section class="evidence-grid">
+      <article class="panel"><div class="panel-header"><div><p class="eyebrow">UPSTREAM</p><h2>Switch information</h2></div><span class="tag" id="switch-protocol">No protocol</span></div><div class="key-values" id="switch-details"></div><details class="evidence-details"><summary>Evidence and confidence</summary><div id="switch-evidence" class="evidence-list"></div></details></article>
+      <article class="panel"><div class="panel-header"><div><p class="eyebrow">DOWNSTREAM</p><h2>Connected devices</h2></div><span class="tag" id="endpoint-count">0 devices</span></div><div id="endpoint-list" class="endpoint-list"></div></article>
+    </section>
+
+    <section class="panel documentation-panel"><div class="panel-header"><div><p class="eyebrow">FIELD NOTES</p><h2>Document this connection</h2></div></div>
+      <form id="record-form" class="form-grid"><label>Rack<input name="rack" maxlength="80" placeholder="e.g. Rack 02"></label><label>Patch panel<input name="patch_panel" maxlength="80" placeholder="e.g. PP-A"></label><label>Patch port<input name="patch_port" maxlength="80" placeholder="e.g. 18"></label><label>Room socket<input name="room_socket" maxlength="120" placeholder="e.g. Office 2.14 / A"></label><label class="wide">Notes<textarea name="notes" maxlength="2000" rows="3" placeholder="Installation context, verified cable path, follow-up…"></textarea></label><div class="form-footer wide"><span id="write-hint" class="muted">Sign in to save or edit records.</span><button class="button button-primary" id="save-button" type="submit" disabled>Save snapshot</button><button class="button button-quiet" id="reset-button" type="button" disabled>Start new session</button></div></form>
+    </section>
+
+    <section class="panel records-panel"><div class="panel-header records-heading"><div><p class="eyebrow">LOCAL SQLITE ARCHIVE</p><h2>Saved connections</h2></div><div class="export-actions"><a class="button button-quiet" href="/api/export.csv">Export CSV</a><a class="button button-quiet" href="/api/export.json">Export JSON</a></div></div><div class="records-toolbar"><label class="search-box"><span>⌕</span><input id="record-search" type="search" placeholder="Search saved records…" aria-label="Search saved records"></label><span id="record-count" class="muted">Loading records…</span></div><div class="table-scroll"><table><thead><tr><th>Saved</th><th>Switch / port</th><th>Location</th><th>Devices</th><th>Notes</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="records-body"><tr><td colspan="6" class="empty-cell">Loading saved connections…</td></tr></tbody></table></div></section>
+    <footer><span>Link Inspector</span><span>Local-only interface · Packet inspection is passive and not yet connected</span></footer>
+  </main>
+  <dialog id="login-dialog"><form id="login-form" method="dialog"><div class="dialog-header"><div><p class="eyebrow">RECORD ACCESS</p><h2>Sign in</h2></div><button type="button" class="icon-button" id="login-close" aria-label="Close">×</button></div><p class="muted">Enter the local write password configured with <code>PNI_PASSWORD</code>.</p><label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label><p id="login-error" class="error-text" role="alert"></p><button class="button button-primary full-button" type="submit">Sign in</button></form></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

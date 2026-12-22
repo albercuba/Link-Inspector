@@ -1,0 +1,31 @@
+[Unit]
+Description=Link Inspector passive ingress capture and discovery
+After=network.target
+ConditionPathExists=/etc/pi-network-inspector-capture.env
+
+[Service]
+Type=simple
+User=pni
+Group=pni
+WorkingDirectory=/opt/pi-network-inspector
+EnvironmentFile=/etc/pi-network-inspector-capture.env
+ExecStart=/opt/pi-network-inspector/venv/bin/python /opt/pi-network-inspector/pni_capture.py
+Restart=on-failure
+RestartSec=3
+UMask=0027
+NoNewPrivileges=true
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_PACKET
+ReadWritePaths=/var/lib/pi-network-inspector/live
+
+[Install]
+WantedBy=multi-user.target
