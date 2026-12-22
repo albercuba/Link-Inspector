@@ -20,7 +20,7 @@ class DeploymentPackageTests(unittest.TestCase):
 
     def test_installer_bootstraps_missing_debian_os_dependencies(self):
         installer = self.read_artifact("deploy/install.sh")
-        for required in ("apt-get update", "apt-get install", "python3-venv", "ethtool"):
+        for required in ("apt-get update", "apt-get install", "python3-venv", "iproute2", "ethtool"):
             with self.subTest(required=required):
                 self.assertIn(required, installer)
 
@@ -79,16 +79,18 @@ class DeploymentPackageTests(unittest.TestCase):
         self.assertRegex(requirements, r"(?m)^gunicorn==[0-9.]+$")
 
     @unittest.skipIf(os.name == "nt", "Git Bash is hosted outside the Windows subprocess namespace; run installer dry-run directly")
-    def test_capture_dry_run_reports_mac_mapping_without_installing(self):
+    def test_capture_dry_run_reports_selected_interface_names_without_installing(self):
         result = subprocess.run(
             ["bash", "deploy/install.sh", "--dry-run", "--capture",
-             "--switch-mac", "02:00:00:00:00:01", "--edge-mac", "02:00:00:00:00:02"],
+             "--switch-interface", "eth1", "--edge-interface", "eth2"],
             cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("pni-capture.service", result.stdout)
-        self.assertIn("02:00:00:00:00:01", result.stdout)
-        self.assertIn("02:00:00:00:00:02", result.stdout)
+        self.assertIn("eth1", result.stdout)
+        self.assertIn("eth2", result.stdout)
+        self.assertIn("ethtool", result.stdout)
+        self.assertIn("permanent MAC", result.stdout)
 
     def test_capture_service_has_only_raw_packet_capability(self):
         service = self.read_artifact("deploy/pni-capture.service")
@@ -101,7 +103,7 @@ class DeploymentPackageTests(unittest.TestCase):
     def test_existing_install_capture_upgrade_dry_run_is_non_mutating(self):
         result = subprocess.run(
             ["bash", "deploy/upgrade_capture.sh", "--dry-run", "--capture",
-             "--switch-mac", "02:00:00:00:00:01", "--edge-mac", "02:00:00:00:00:02"],
+             "--switch-interface", "eth1", "--edge-interface", "eth2"],
             cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -109,6 +111,40 @@ class DeploymentPackageTests(unittest.TestCase):
         self.assertIn("pni-capture.service", result.stdout)
         self.assertIn("create /var/lib/pi-network-inspector/live owned by pni", result.stdout)
         self.assertIn("will not change NetworkManager", result.stdout)
+
+    def test_capture_installer_selects_interfaces_then_persists_permanent_macs(self):
+        installer = self.read_artifact("deploy/install.sh")
+        capture = self.read_artifact("pni_capture.py")
+        selector = self.read_artifact("deploy/select_capture_interfaces.py")
+        self.assertIn("select_capture_interfaces.py", installer)
+        self.assertIn("--switch-interface", installer)
+        self.assertIn("--edge-interface", installer)
+        self.assertIn("--read-permanent-macs", installer)
+        self.assertNotIn("--switch-mac", installer)
+        self.assertIn("PNI_SWITCH_MAC=$SWITCH_MAC", installer)
+        self.assertIn("resolve_interface_by_mac", capture)
+        self.assertIn('[tool, "-P", path.name]', capture)
+        self.assertIn("ethtool", selector)
+
+    def test_adapter_reconfiguration_script_is_separate_and_has_dry_run(self):
+        script = self.read_artifact("deploy/reconfigure_capture.sh")
+        self.assertIn("--dry-run", script)
+        self.assertIn("select_capture_interfaces.py", script)
+        self.assertIn("--write-environment", script)
+        self.assertIn("systemctl restart", script)
+
+    @unittest.skipIf(os.name == "nt", "Git Bash is hosted outside the Windows subprocess namespace; run reconfiguration dry-run directly")
+    def test_adapter_reconfiguration_dry_run_reports_service_only_changes(self):
+        result = subprocess.run(
+            ["bash", "deploy/reconfigure_capture.sh", "--dry-run",
+             "--switch-interface", "eth1", "--edge-interface", "eth2"],
+            cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("eth1", result.stdout)
+        self.assertIn("eth2", result.stdout)
+        self.assertIn("restart and verify pni-capture.service", result.stdout)
+        self.assertIn("network settings will be changed", result.stdout)
 
 
 if __name__ == "__main__":

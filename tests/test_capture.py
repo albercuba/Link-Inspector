@@ -8,8 +8,7 @@ from unittest.mock import patch
 
 from pni_capture import (
     CaptureDaemon, DiscoveryState, _atomic_write_json, _read_link_metrics, is_outgoing_packet,
-    open_capture_socket, parse_frame, resolve_interface_by_mac,
-    load_config,
+    open_capture_socket, parse_frame, resolve_interface_by_mac, load_config,
 )
 
 
@@ -152,18 +151,44 @@ class CaptureParserTests(unittest.TestCase):
         self.assertNotIn("frame", str(snapshot).lower())
         self.assertNotIn("payload", str(snapshot).lower())
 
-    def test_interface_resolution_uses_permanent_mac_not_current_mac(self):
+    def test_interface_resolution_uses_permanent_mac_after_interface_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             sysfs = Path(directory)
-            for name in ("eth0", "eth1"):
+            for name in ("eth1", "eth2"):
+                (sysfs / name / "device").mkdir(parents=True)
+
+            def run(args):
+                mac = "02:00:00:00:00:01" if args[-1] == "eth1" else "02:00:00:00:00:02"
+                return subprocess.CompletedProcess(args, 0, f"Permanent address: {mac}\n", "")
+
+            with patch("pni_capture._run", side_effect=run):
+                self.assertEqual(resolve_interface_by_mac("02:00:00:00:00:02", sys_class_net=sysfs), "eth2")
+
+    def test_capture_daemon_binds_resolved_names_and_filters_current_mac_addresses(self):
+        class FakeSocket:
+            def close(self):
+                pass
+
+        opened = []
+        with tempfile.TemporaryDirectory() as directory:
+            sysfs = Path(directory)
+            for name, mac in (("eth1", "02:00:00:00:00:01"), ("eth2", "02:00:00:00:00:02")):
                 path = sysfs / name
                 (path / "device").mkdir(parents=True)
-            def run(args):
-                mac = "02:00:00:00:00:01" if args[-1] == "eth1" else "b8:27:eb:11:22:33"
-                return subprocess.CompletedProcess(args, 0, f"Permanent address: {mac}\n", "")
-            with patch("pni_capture._run", side_effect=run):
-                result = resolve_interface_by_mac("02:00:00:00:00:01", sys_class_net=sysfs)
-        self.assertEqual(result, "eth1")
+                (path / "address").write_text(mac)
+            daemon = CaptureDaemon(
+                {"switch0": "02:00:00:00:00:01", "edge0": "02:00:00:00:00:02"},
+                state_path=sysfs / "state.json",
+                reset_path=sysfs / "reset.request",
+                sys_class_net=sysfs,
+                resolver=lambda mac, **_kwargs: "eth1" if mac.endswith(":01") else "eth2",
+                socket_factory=lambda interface: (opened.append(interface) or FakeSocket()),
+            )
+            daemon.start()
+            self.assertEqual(daemon.interfaces, {"switch0": "eth1", "edge0": "eth2"})
+            self.assertEqual(daemon.state._local_macs, {"02:00:00:00:00:01", "02:00:00:00:00:02"})
+            daemon.close()
+        self.assertEqual(opened, ["eth1", "eth2"])
 
     def test_link_metrics_report_carrier_speed_duplex_and_counters(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -258,7 +283,8 @@ class CaptureParserTests(unittest.TestCase):
                 {"switch0": "02:00:00:00:00:01", "edge0": "02:00:00:00:00:02"},
                 state_path=state_path,
                 reset_path=Path(directory) / "reset.request",
-                resolver=lambda mac, **_kwargs: "eth1" if mac == "02:00:00:00:00:01" else "eth2",
+                sys_class_net=Path(directory),
+                resolver=lambda mac, **_kwargs: "eth1" if mac.endswith(":01") else "eth2",
                 socket_factory=lambda interface: sockets[interface],
                 select_fn=lambda readers, _writers, _errors, _timeout: (readers, [], []),
             )

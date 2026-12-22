@@ -4,11 +4,14 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 DRY_RUN=0
 INSTALL_CAPTURE=0
+SWITCH_INTERFACE=""
+EDGE_INTERFACE=""
 SWITCH_MAC=""
 EDGE_MAC=""
 
 usage() {
-  printf 'Usage: sudo bash %s --capture --switch-mac MAC --edge-mac MAC [--dry-run]\n' "$0"
+  printf 'Usage: sudo bash %s --capture [--switch-interface NAME --edge-interface NAME] [--dry-run]\n' "$0"
+  printf 'Without names, setup prompts for both physical capture interfaces.\n'
   printf 'Updates the existing dashboard code and enables passive capture; never changes network configuration.\n'
 }
 
@@ -16,19 +19,22 @@ while (($#)); do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --capture) INSTALL_CAPTURE=1; shift ;;
-    --switch-mac) (($# >= 2)) || { usage >&2; exit 2; }; SWITCH_MAC="$2"; shift 2 ;;
-    --edge-mac) (($# >= 2)) || { usage >&2; exit 2; }; EDGE_MAC="$2"; shift 2 ;;
+    --switch-interface) (($# >= 2)) || { usage >&2; exit 2; }; SWITCH_INTERFACE="$2"; shift 2 ;;
+    --edge-interface) (($# >= 2)) || { usage >&2; exit 2; }; EDGE_INTERFACE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
 ((INSTALL_CAPTURE)) || { echo '--capture is required to enable the passive discovery service.' >&2; exit 2; }
-[[ "$SWITCH_MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ && "$EDGE_MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || {
-  echo '--capture requires valid --switch-mac and --edge-mac permanent MAC addresses.' >&2; exit 2;
-}
-[[ "${SWITCH_MAC,,}" != "${EDGE_MAC,,}" ]] || { echo 'Capture interface MACs must be different.' >&2; exit 2; }
-[[ -f "$ROOT/app.py" && -f "$ROOT/pni_capture.py" && -f "$ROOT/deploy/pni-capture.service" && -d "$ROOT/templates" && -d "$ROOT/static" ]] || {
+if [[ -n "$SWITCH_INTERFACE" || -n "$EDGE_INTERFACE" ]]; then
+  [[ -n "$SWITCH_INTERFACE" && -n "$EDGE_INTERFACE" ]] || { echo 'Provide both --switch-interface and --edge-interface.' >&2; exit 2; }
+  [[ "$SWITCH_INTERFACE" =~ ^[A-Za-z0-9_.-]{1,15}$ && "$EDGE_INTERFACE" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || {
+    echo 'Interface names must be valid Linux names of at most 15 letters, digits, dots, underscores, or hyphens.' >&2; exit 2;
+  }
+  [[ "$SWITCH_INTERFACE" != "$EDGE_INTERFACE" ]] || { echo 'Switch-facing and device-side interfaces must be different.' >&2; exit 2; }
+fi
+[[ -f "$ROOT/app.py" && -f "$ROOT/pni_capture.py" && -f "$ROOT/deploy/pni-capture.service" && -f "$ROOT/deploy/select_capture_interfaces.py" && -d "$ROOT/templates" && -d "$ROOT/static" ]] || {
   echo 'Run this script from the complete extracted project package.' >&2; exit 2;
 }
 
@@ -36,7 +42,11 @@ if ((DRY_RUN)); then
   printf 'DRY RUN — no files, services, or network settings will be changed.\n'
   printf 'Would back up existing application code and capture unit under /var/backups/pi-network-inspector/.\n'
   printf 'Would update app.py, pni_capture.py, templates, and static assets while preserving the existing environment file, virtualenv, and database.\n'
-  printf 'Would configure switch=%s and edge=%s in a separate restricted capture environment file.\n' "$SWITCH_MAC" "$EDGE_MAC"
+  if [[ -n "$SWITCH_INTERFACE" ]]; then
+    printf 'Would read and save the selected adapters permanent MACs for switch-facing=%s and device-side=%s.\n' "$SWITCH_INTERFACE" "$EDGE_INTERFACE"
+  else
+    printf 'Would prompt you to select distinct switch-facing and device-side physical Ethernet interfaces, then read and save their permanent MACs.\n'
+  fi
   printf 'Would create /var/lib/pi-network-inspector/live owned by pni before starting capture.\n'
   printf 'Would restart pi-network-inspector.service and enable pni-capture.service.\n'
   printf 'This script will not change NetworkManager, IP addresses, routes, bridges, firewall, or forwarding.\n'
@@ -44,7 +54,7 @@ if ((DRY_RUN)); then
 fi
 
 [[ "$(uname -s)" == Linux ]] || { echo 'Upgrade requires Linux.' >&2; exit 1; }
-[[ "$(id -u)" == 0 ]] || { echo 'Run from the Pi terminal with sudo: sudo bash deploy/upgrade_capture.sh --capture --switch-mac MAC --edge-mac MAC' >&2; exit 1; }
+[[ "$(id -u)" == 0 ]] || { echo 'Run from the Pi terminal with sudo: sudo bash deploy/upgrade_capture.sh --capture' >&2; exit 1; }
 APP_DIR=/opt/pi-network-inspector
 APP_ENV=/etc/pi-network-inspector.env
 CAPTURE_ENV=/etc/pi-network-inspector-capture.env
@@ -58,6 +68,26 @@ RESET_DEFAULT=/var/lib/pi-network-inspector/live/reset.request
 }
 id pni >/dev/null 2>&1 || { echo 'The existing pni service account is missing.' >&2; exit 1; }
 systemctl is-active --quiet "$APP_UNIT" || { echo 'The existing dashboard service must be active before upgrade.' >&2; exit 1; }
+command -v ip >/dev/null 2>&1 || { echo 'iproute2 is required for safe interface selection.' >&2; exit 1; }
+command -v ethtool >/dev/null 2>&1 || { echo 'ethtool is required to read permanent adapter MACs.' >&2; exit 1; }
+if [[ -z "$SWITCH_INTERFACE" ]]; then
+  selection="$(python3 "$ROOT/deploy/select_capture_interfaces.py")" || exit 1
+  SWITCH_INTERFACE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["switch0"])' <<<"$selection")"
+  EDGE_INTERFACE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["edge0"])' <<<"$selection")"
+else
+  python3 "$ROOT/deploy/select_capture_interfaces.py" --validate \
+    --switch-interface "$SWITCH_INTERFACE" --edge-interface "$EDGE_INTERFACE" >/dev/null || exit 1
+fi
+mac_mapping="$(python3 "$ROOT/deploy/select_capture_interfaces.py" --read-permanent-macs \
+  --switch-interface "$SWITCH_INTERFACE" --edge-interface "$EDGE_INTERFACE")" || exit 1
+SWITCH_MAC="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["switch0"])' <<<"$mac_mapping")"
+EDGE_MAC="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["edge0"])' <<<"$mac_mapping")"
+printf 'Selected switch-facing %s (%s) and device-side %s (%s).\n' \
+  "$SWITCH_INTERFACE" "$SWITCH_MAC" "$EDGE_INTERFACE" "$EDGE_MAC"
+if [[ -t 0 ]]; then
+  read -r -p 'Confirm these interface roles? [y/N] ' confirmation
+  [[ "$confirmation" =~ ^[Yy]$ ]] || { echo 'Capture upgrade cancelled.' >&2; exit 1; }
+fi
 
 read_app_setting() {
   local key="$1"
@@ -86,36 +116,14 @@ for path in "$LIVE_STATE_PATH" "$RESET_PATH"; do
   }
 done
 
-if [[ -e "$CAPTURE_ENV" ]]; then
-  python3 - "$CAPTURE_ENV" "$SWITCH_MAC" "$EDGE_MAC" "$LIVE_STATE_PATH" "$RESET_PATH" <<'PY'
-import sys
-path, switch_mac, edge_mac, state_path, reset_path = sys.argv[1:]
-expected = {
-    "PNI_SWITCH_MAC": switch_mac,
-    "PNI_EDGE_MAC": edge_mac,
-    "PNI_LIVE_STATE_PATH": state_path,
-    "PNI_RESET_PATH": reset_path,
-}
-values = {}
-with open(path, encoding="utf-8") as handle:
-    for line in handle:
-        line = line.rstrip("\r\n")
-        if not line or line.lstrip().startswith("#"):
-            continue
-        key, sep, value = line.partition("=")
-        if sep and key in expected:
-            values.setdefault(key, []).append(value)
-if any(values.get(key) != [value] for key, value in expected.items()):
-    raise SystemExit("Existing capture environment does not match the requested MAC/path mapping; inspect it manually, then rerun.")
-PY
-else
-  CAPTURE_ENV_TMP="$(mktemp /etc/.pi-network-inspector-capture.env.XXXXXX)"
-  trap 'rm -f "${CAPTURE_ENV_TMP:-}"' EXIT
-  printf 'PNI_SWITCH_MAC=%s\nPNI_EDGE_MAC=%s\nPNI_LIVE_STATE_PATH=%s\nPNI_RESET_PATH=%s\n' \
-    "$SWITCH_MAC" "$EDGE_MAC" "$LIVE_STATE_PATH" "$RESET_PATH" > "$CAPTURE_ENV_TMP"
-  chown root:pni "$CAPTURE_ENV_TMP"
-  chmod 0640 "$CAPTURE_ENV_TMP"
-fi
+CAPTURE_ENV_TMP="$(mktemp /etc/.pi-network-inspector-capture.env.XXXXXX)"
+trap 'rm -f "${CAPTURE_ENV_TMP:-}"' EXIT
+python3 "$ROOT/deploy/select_capture_interfaces.py" \
+  --write-environment "$CAPTURE_ENV_TMP" --source-environment "$CAPTURE_ENV" \
+  --switch-interface "$SWITCH_INTERFACE" --edge-interface "$EDGE_INTERFACE" \
+  --state-path "$LIVE_STATE_PATH" --reset-path "$RESET_PATH" >/dev/null
+chown root:pni "$CAPTURE_ENV_TMP"
+chmod 0640 "$CAPTURE_ENV_TMP"
 
 BACKUP_ROOT=/var/backups/pi-network-inspector
 BACKUP_DIR="$BACKUP_ROOT/capture-upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -125,6 +133,9 @@ for name in app.py pni_capture.py templates static; do
 done
 if [[ -e "/etc/systemd/system/$CAPTURE_UNIT" ]]; then
   cp -a "/etc/systemd/system/$CAPTURE_UNIT" "$BACKUP_DIR/"
+fi
+if [[ -e "$CAPTURE_ENV" ]]; then
+  cp -a "$CAPTURE_ENV" "$BACKUP_DIR/"
 fi
 
 install -o root -g pni -m 0640 "$ROOT/app.py" "$APP_DIR/app.py"
@@ -136,11 +147,9 @@ cp -R "$ROOT/static/." "$APP_DIR/static/"
 chown -R root:pni "$APP_DIR/templates" "$APP_DIR/static"
 find "$APP_DIR/templates" "$APP_DIR/static" -type d -exec chmod 0750 {} +
 find "$APP_DIR/templates" "$APP_DIR/static" -type f -exec chmod 0640 {} +
-if [[ ! -e "$CAPTURE_ENV" ]]; then
-  install -o root -g pni -m 0640 "$CAPTURE_ENV_TMP" "$CAPTURE_ENV"
-  rm -f "$CAPTURE_ENV_TMP"
-  CAPTURE_ENV_TMP=""
-fi
+install -o root -g pni -m 0640 "$CAPTURE_ENV_TMP" "$CAPTURE_ENV"
+rm -f "$CAPTURE_ENV_TMP"
+CAPTURE_ENV_TMP=""
 install -o root -g root -m 0644 "$ROOT/deploy/pni-capture.service" "/etc/systemd/system/$CAPTURE_UNIT"
 systemctl daemon-reload
 systemctl restart "$APP_UNIT"
@@ -149,16 +158,16 @@ systemctl enable --now "$CAPTURE_UNIT"
 
 systemctl is-active --quiet "$APP_UNIT" || { echo 'Dashboard did not become active after restart.' >&2; exit 1; }
 systemctl is-active --quiet "$CAPTURE_UNIT" || { echo 'Capture service did not become active; inspect journalctl -u pni-capture.' >&2; exit 1; }
-python3 - "$LIVE_STATE_PATH" "$SWITCH_MAC" "$EDGE_MAC" <<'PY'
+python3 - "$LIVE_STATE_PATH" "$SWITCH_INTERFACE" "$EDGE_INTERFACE" <<'PY'
 import json
 import sys
-path, switch_mac, edge_mac = sys.argv[1:]
+path, switch_interface, edge_interface = sys.argv[1:]
 with open(path, encoding="utf-8") as handle:
     state = json.load(handle)
 capture = state.get("capture", {})
 interfaces = capture.get("interfaces", {})
-if capture.get("ready") is not True or not interfaces.get("switch0") or not interfaces.get("edge0") or interfaces["switch0"] == interfaces["edge0"]:
-    raise SystemExit("Capture state is not ready with two distinct interfaces; inspect the pni-capture journal.")
+if capture.get("ready") is not True or interfaces.get("switch0") != switch_interface or interfaces.get("edge0") != edge_interface:
+    raise SystemExit("Capture state is not ready with the selected interface names; inspect the pni-capture journal.")
 PY
 python3 - <<'PY'
 from urllib.request import urlopen

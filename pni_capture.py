@@ -457,6 +457,13 @@ class DiscoveryState:
         self._state["warnings"] = [warning[:MAX_TEXT]]
 
 
+def _read_int(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+
+
 def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, check=False, timeout=5)
 
@@ -467,12 +474,16 @@ def resolve_interface_by_mac(
     sys_class_net: Path = SYS_CLASS_NET,
     ethtool_path: str | None = None,
 ) -> str | None:
-    """Resolve a physical interface by ethtool's permanent-address report."""
+    """Resolve a configured permanent MAC to its current physical interface name."""
     target = permanent_mac.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", target):
         raise ValueError("Invalid permanent MAC address")
     tool = ethtool_path or shutil.which("ethtool") or "/usr/sbin/ethtool"
-    for path in sorted(sys_class_net.iterdir(), key=lambda item: item.name):
+    try:
+        paths = sorted(sys_class_net.iterdir(), key=lambda item: item.name)
+    except OSError:
+        return None
+    for path in paths:
         if not (path / "device").exists():
             continue
         try:
@@ -483,13 +494,6 @@ def resolve_interface_by_mac(
         if result.returncode == 0 and match and match.group(1).lower() == target:
             return path.name
     return None
-
-
-def _read_int(path: Path) -> int | None:
-    try:
-        return int(path.read_text(encoding="ascii").strip())
-    except (OSError, ValueError):
-        return None
 
 
 def _read_link_metrics(interface: str, *, sys_class_net: Path = SYS_CLASS_NET) -> dict[str, Any]:
@@ -559,8 +563,21 @@ def _bridge_state(sys_class_net: Path = SYS_CLASS_NET) -> str:
     return value if value in {"up", "down", "unknown", "dormant", "lowerlayerdown"} else "unknown"
 
 
+def _interface_macs(interfaces: dict[str, str], *, sys_class_net: Path = SYS_CLASS_NET) -> set[str]:
+    """Read current interface addresses only to suppress this host's LLDP frames."""
+    result: set[str] = set()
+    for interface in interfaces.values():
+        try:
+            address = (sys_class_net / interface / "address").read_text(encoding="ascii").strip().lower()
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", address):
+            result.add(address)
+    return result
+
+
 class CaptureDaemon:
-    """Capture ingress frames from the two MAC-mapped physical ports only."""
+    """Capture ingress frames from ports resolved by their stored permanent MACs."""
 
     def __init__(
         self,
@@ -576,7 +593,7 @@ class CaptureDaemon:
         if set(role_macs) != {"switch0", "edge0"}:
             raise ValueError("Exactly switch0 and edge0 permanent MACs are required")
         normalized = {role: value.strip().lower() for role, value in role_macs.items()}
-        if len(set(normalized.values())) != 2 or any(not re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", value) for value in normalized.values()):
+        if len(set(normalized.values())) != 2 or any(not re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", mac) for mac in normalized.values()):
             raise ValueError("Capture roles require two distinct valid permanent MAC addresses")
         self.role_macs = normalized
         self.state_path = state_path
@@ -585,7 +602,7 @@ class CaptureDaemon:
         self.resolver = resolver
         self.socket_factory = socket_factory
         self.select_fn = select_fn
-        self.state = DiscoveryState(local_macs=set(normalized.values()))
+        self.state = DiscoveryState()
         self.interfaces: dict[str, str] = {}
         self.sockets: dict[socket.socket, str] = {}
         self._last_reset_id: str | None = None
@@ -598,8 +615,9 @@ class CaptureDaemon:
                 raise RuntimeError(f"No physical interface currently reports {mac} for {role}")
             resolved[role] = interface
         if len(set(resolved.values())) != 2:
-            raise RuntimeError("Both capture roles resolved to the same physical interface")
+            raise RuntimeError("Both permanent-MAC roles resolved to the same physical interface")
         self.interfaces = resolved
+        self.state = DiscoveryState(local_macs=_interface_macs(resolved, sys_class_net=self.sys_class_net))
         try:
             for role, interface in resolved.items():
                 self.sockets[self.socket_factory(interface)] = role

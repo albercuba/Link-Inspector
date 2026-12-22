@@ -24,27 +24,34 @@ sudo bash deploy/install.sh --dry-run
 sudo bash deploy/install.sh
 ```
 
-For passive capture as well, first identify and physically confirm the permanent MAC addresses of the switch-facing and endpoint-facing Ethernet adapters. On Debian-family Linux, `ethtool` can be installed by the installer when capture is requested, but it is also needed to inspect MACs before the command. Use the actual interface names reported by `ip -br link`:
+For passive capture as well, the installer interactively lists physical Ethernet interfaces with their driver and carrier state. It excludes interfaces with a global IP address or a default route so the active management path is not offered for capture. Choose the interface connected toward the switch, then the one connected toward the device. The installer reads each selected adapter's permanent MAC with `ethtool -P`, displays the role-to-MAC mapping for confirmation, and saves those MACs in the protected capture environment. Capture then resolves those saved permanent MACs to the current Linux interface names at service start, so ordinary interface renaming does not change the roles.
 
 ```sh
-ip -br link
-sudo ethtool -P <switch-facing-interface>
-sudo ethtool -P <endpoint-facing-interface>
+sudo bash deploy/install.sh --dry-run --capture
+sudo bash deploy/install.sh --capture
 ```
 
-Then run the dry-run and install using those permanent MACs:
+For scripted setup, provide the Linux interface names directly:
 
 ```sh
 sudo bash deploy/install.sh --dry-run --capture \
-  --switch-mac <switch-facing-permanent-mac> \
-  --edge-mac <endpoint-facing-permanent-mac>
+  --switch-interface <switch-facing-name> \
+  --edge-interface <device-side-name>
 
 sudo bash deploy/install.sh --capture \
-  --switch-mac <switch-facing-permanent-mac> \
-  --edge-mac <endpoint-facing-permanent-mac>
+  --switch-interface <switch-facing-name> \
+  --edge-interface <device-side-name>
 ```
 
-The installer installs missing `python3-venv` and `ethtool` OS packages through `apt-get` when needed, creates a restricted `pni` service account and Python virtual environment, installs pinned app dependencies, creates protected configuration/data directories, and enables the dashboard and (when requested) capture services. Internet access is needed for OS and Python package downloads.
+If you replace a USB network adapter, run this script from the refreshed project clone to select the replacement ports and save their new permanent MACs:
+
+```sh
+sudo bash deploy/reconfigure_capture.sh
+```
+
+It backs up the old capture environment, updates only the capture role mapping, restarts and verifies the capture service, and does not change network settings. The capture daemon reads the selected interfaces' current MACs only to ignore the Pi's own LLDP advertisements. The separate guarded bridge-profile tool (`deploy/network_setup.py`) also uses permanent MACs for its independent NetworkManager profile binding.
+
+The installer installs missing `python3-venv`, `iproute2`, and `ethtool` OS packages through `apt-get` when needed, creates a restricted `pni` service account and Python virtual environment, installs pinned app dependencies, creates protected configuration/data directories, and enables the dashboard and (when requested) capture services. Internet access is needed for OS and Python package downloads.
 
 The dashboard listens on `127.0.0.1:8080` by default. From another computer, use an SSH tunnel rather than exposing the dashboard on every network interface:
 
